@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitLab 团队代码提交统计工具</title>
+    
+    <!-- 本地依赖文件 - 注意加载顺序很重要 -->
+    <link rel="stylesheet" href="css/tailwind.min.css">
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- 按正确顺序加载 JS -->
+    <script src="js/react.production.min.js"></script>
+    <script src="js/react-dom.production.min.js"></script>
+    <script src="js/prop-types.min.js"></script>
+    <script src="js/recharts.min.js"></script>
+    <script src="js/babel.min.js"></script>
+
+    <script type="text/babel">
+        // 检查依赖是否加载成功
+        console.log('React loaded:', typeof React !== 'undefined');
+        console.log('ReactDOM loaded:', typeof ReactDOM !== 'undefined');
+        console.log('PropTypes loaded:', typeof PropTypes !== 'undefined');
+        console.log('Recharts loaded:', typeof Recharts !== 'undefined');
+        console.log('Babel loaded:', typeof Babel !== 'undefined');
+
+        if (typeof Recharts === 'undefined') {
+            document.getElementById('root').innerHTML = `
+                <div style="padding: 40px; text-align: center; font-family: sans-serif;">
+                    <h1 style="color: #ef4444; margin-bottom: 20px;">❌ Recharts 库加载失败</h1>
+                    <p style="margin-bottom: 10px;">请检查以下问题：</p>
+                    <ul style="text-align: left; max-width: 600px; margin: 0 auto; line-height: 2;">
+                        <li>1. 检查 js/recharts.min.js 文件是否存在</li>
+                        <li>2. 检查文件大小是否正常（应该大于 500KB）</li>
+                        <li>3. 重新下载 Recharts：<br><code>curl -L "https://unpkg.com/recharts@2.5.0/dist/Recharts.js" -o js/recharts.min.js</code></li>
+                        <li>4. 或使用备用链接：<br><code>curl -L "https://cdn.jsdelivr.net/npm/recharts@2.5.0/dist/Recharts.js" -o js/recharts.min.js</code></li>
+                    </ul>
+                </div>
+            `;
+            throw new Error('Recharts 未正确加载');
+        }
+
+        const { useState } = React;
+        const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } = Recharts;
+
+        // 图标组件
+        const GitCommit = ({ className = "w-6 h-6" }) => (
+            <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/>
+            </svg>
+        );
+
+        const Calendar = ({ className = "w-5 h-5" }) => (
+            <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+            </svg>
+        );
+
+        const Users = ({ className = "w-6 h-6" }) => (
+            <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+        );
+
+        const Download = ({ className = "w-4 h-4" }) => (
+            <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+        );
+
+        const AlertCircle = ({ className = "w-5 h-5" }) => (
+            <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+        );
+
+        function GitLabCommitStats() {
+            const [gitlabUrl, setGitlabUrl] = useState('');
+            const [token, setToken] = useState('');
+            const [projectId, setProjectId] = useState('');
+            const [weeks, setWeeks] = useState(4);
+            const [loading, setLoading] = useState(false);
+            const [error, setError] = useState('');
+            const [stats, setStats] = useState(null);
+
+            const fetchCommitStats = async () => {
+                if (!gitlabUrl || !token || !projectId) {
+                    setError('请填写所有必填字段');
+                    return;
+                }
+
+                setLoading(true);
+                setError('');
+                
+                try {
+                    const baseUrl = gitlabUrl.replace(/\/$/, '');
+                    const endDate = new Date();
+                    const startDate = new Date();
+                    startDate.setDate(startDate.getDate() - weeks * 7);
+
+                    console.log('开始获取数据...');
+                    console.log('URL:', baseUrl);
+                    console.log('Project ID:', projectId);
+
+                    // 获取项目信息
+                    const projectResponse = await fetch(
+                        `${baseUrl}/api/v4/projects/${encodeURIComponent(projectId)}`,
+                        {
+                            headers: {
+                                'PRIVATE-TOKEN': token
+                            }
+                        }
+                    );
+
+                    if (!projectResponse.ok) {
+                        const errorText = await projectResponse.text();
+                        throw new Error(`无法访问项目 (${projectResponse.status}): ${errorText}`);
+                    }
+
+                    const projectInfo = await projectResponse.json();
+                    console.log('项目信息获取成功:', projectInfo.name);
+
+                    // 获取项目成员
+                    const membersResponse = await fetch(
+                        `${baseUrl}/api/v4/projects/${encodeURIComponent(projectId)}/members/all`,
+                        {
+                            headers: {
+                                'PRIVATE-TOKEN': token
+                            }
+                        }
+                    );
+
+                    if (!membersResponse.ok) {
+                        throw new Error(`获取成员列表失败 (${membersResponse.status})`);
+                    }
+
+                    const members = await membersResponse.json();
+                    console.log('获取到成员数:', members.length);
+
+                    // 获取提交记录
+                    let allCommits = [];
+                    let page = 1;
+                    const perPage = 100;
+                    
+                    while (true) {
+                        const commitsUrl = `${baseUrl}/api/v4/projects/${encodeURIComponent(projectId)}/repository/commits?since=${startDate.toISOString()}&until=${endDate.toISOString()}&per_page=${perPage}&page=${page}`;
+                        
+                        const commitsResponse = await fetch(commitsUrl, {
+                            headers: {
+                                'PRIVATE-TOKEN': token
+                            }
+                        });
+
+                        if (!commitsResponse.ok) {
+                            throw new Error(`获取提交记录失败 (${commitsResponse.status})`);
+                        }
+
+                        const commits = await commitsResponse.json();
+                        
+                        if (!Array.isArray(commits) || commits.length === 0) {
+                            break;
+                        }
+
+                        allCommits = allCommits.concat(commits);
+                        console.log(`获取第 ${page} 页, 当前总数: ${allCommits.length}`);
+                        
+                        if (commits.length < perPage) {
+                            break;
+                        }
+                        
+                        page++;
+                        
+                        if (page > 50) {
+                            console.warn('达到最大页数限制');
+                            break;
+                        }
+                    }
+
+                    console.log('总提交数:', allCommits.length);
+
+                    // 初始化成员统计数据
+                    const memberStats = {};
+                    
+                    members.forEach(member => {
+                        memberStats[member.username] = {
+                            name: member.name,
+                            username: member.username,
+                            email: member.email || '',
+                            weeks: Array(weeks).fill(0),
+                            total: 0
+                        };
+                    });
+
+                    // 统计每个提交
+                    allCommits.forEach(commit => {
+                        try {
+                            const commitDate = new Date(commit.committed_date);
+                            const daysDiff = Math.floor((endDate - commitDate) / (24 * 60 * 60 * 1000));
+                            const weekIndex = Math.floor(daysDiff / 7);
+                            
+                            if (weekIndex >= 0 && weekIndex < weeks) {
+                                let matched = false;
+                                
+                                // 通过邮箱匹配
+                                if (commit.author_email) {
+                                    for (const username in memberStats) {
+                                        const member = memberStats[username];
+                                        if (commit.author_email.includes(username) || 
+                                            (member.email && commit.author_email === member.email)) {
+                                            member.weeks[weeks - 1 - weekIndex]++;
+                                            member.total++;
+                                            matched = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                
+                                // 通过名字匹配
+                                if (!matched && commit.author_name) {
+                                    for (const username in memberStats) {
+                                        const member = memberStats[username];
+                                        if (member.name === commit.author_name) {
+                                            member.weeks[weeks - 1 - weekIndex]++;
+                                            member.total++;
+                                            matched = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                
+                                // 未匹配到的用户
+                                if (!matched) {
+                                    const unknownKey = commit.author_email || commit.author_name || 'unknown';
+                                    if (!memberStats[unknownKey]) {
+                                        memberStats[unknownKey] = {
+                                            name: commit.author_name || '未知',
+                                            username: commit.author_email || '未知',
+                                            email: commit.author_email || '',
+                                            weeks: Array(weeks).fill(0),
+                                            total: 0
+                                        };
+                                    }
+                                    memberStats[unknownKey].weeks[weeks - 1 - weekIndex]++;
+                                    memberStats[unknownKey].total++;
+                                }
+                            }
+                        } catch (err) {
+                            console.error('处理提交时出错:', commit.id, err);
+                        }
+                    });
+
+                    // 准备图表数据
+                    const weeklyData = [];
+                    for (let i = 0; i < weeks; i++) {
+                        const weekStart = new Date(startDate);
+                        weekStart.setDate(weekStart.getDate() + i * 7);
+                        const weekData = {
+                            week: `W${i + 1} ${weekStart.getMonth() + 1}/${weekStart.getDate()}`
+                        };
+                        
+                        Object.values(memberStats).forEach(member => {
+                            if (member.total > 0) {
+                                weekData[member.name] = member.weeks[i];
+                            }
+                        });
+                        
+                        weeklyData.push(weekData);
+                    }
+
+                    const activeMembers = Object.values(memberStats).filter(m => m.total > 0);
+
+                    setStats({
+                        members: activeMembers,
+                        weeklyData,
+                        totalCommits: allCommits.length,
+                        projectName: projectInfo.name
+                    });
+
+                    console.log('统计完成');
+
+                } catch (err) {
+                    console.error('错误:', err);
+                    setError(`错误: ${err.message}`);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const exportToCSV = () => {
+                if (!stats) return;
+
+                let csv = '\ufeff项目,' + stats.projectName + '\n\n';
+                csv += '成员,用户名,';
+                for (let i = 0; i < weeks; i++) {
+                    csv += `第${i + 1}周,`;
+                }
+                csv += '总计\n';
+
+                stats.members.forEach(member => {
+                    csv += `"${member.name}","${member.username}",`;
+                    member.weeks.forEach(count => {
+                        csv += `${count},`;
+                    });
+                    csv += `${member.total}\n`;
+                });
+
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = `gitlab_stats_${new Date().toISOString().split('T')[0]}.csv`;
+                link.click();
+            };
+
+            const colors = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316'];
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 p-6">
+                    <div className="max-w-7xl mx-auto">
+                        <div className="bg-white rounded-2xl shadow-xl p-8 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <GitCommit className="w-8 h-8 text-blue-600" />
+                                <h1 className="text-3xl font-bold text-gray-800">GitLab 团队代码提交统计</h1>
+                            </div>
+
+                            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
+                                <div className="flex items-start gap-3">
+                                    <AlertCircle className="text-blue-600 mt-0.5 flex-shrink-0" />
+                                    <div className="text-sm text-blue-800">
+                                        <p className="font-semibold mb-1">使用提示：</p>
+                                        <ul className="list-disc list-inside space-y-1">
+                                            <li>GitLab URL 格式: http://gitlab.example.com (不要带项目路径)</li>
+                                            <li>项目 ID 可以是数字 ID 或 "组名/项目名" 格式</li>
+                                            <li>Token 需要有 read_api 和 read_repository 权限</li>
+                                            <li>打开浏览器控制台(F12)可以查看详细日志</li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        GitLab URL *
+                                    </label>
+                                    <input
+                                        type="text"
+                                        placeholder="http://gitlab.example.com"
+                                        value={gitlabUrl}
+                                        onChange={(e) => setGitlabUrl(e.target.value)}
+                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        Personal Access Token *
+                                    </label>
+                                    <input
+                                        type="password"
+                                        placeholder="glpat-xxxxxxxxxxxx"
+                                        value={token}
+                                        onChange={(e) => setToken(e.target.value)}
+                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        项目 ID *
+                                    </label>
+                                    <input
+                                        type="text"
+                                        placeholder="123 或 group/project"
+                                        value={projectId}
+                                        onChange={(e) => setProjectId(e.target.value)}
+                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        统计周数
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        max="12"
+                                        value={weeks}
+                                        onChange={(e) => setWeeks(Math.max(1, Math.min(12, parseInt(e.target.value) || 4)))}
+                                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    />
+                                </div>
+                            </div>
+
+                            {error && (
+                                <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 flex items-start gap-3">
+                                    <AlertCircle className="flex-shrink-0 mt-0.5" />
+                                    <div className="flex-1">
+                                        <p className="font-semibold mb-1">出错了:</p>
+                                        <p className="text-sm">{error}</p>
+                                    </div>
+                                </div>
+                            )}
+
+                            <button
+                                onClick={fetchCommitStats}
+                                disabled={loading}
+                                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-6 rounded-lg transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                            >
+                                {loading ? (
+                                    <>
+                                        <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                        正在获取数据...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Calendar />
+                                        开始统计
+                                    </>
+                                )}
+                            </button>
+                        </div>
+
+                        {stats && (
+                            <>
+                                <div className="bg-white rounded-2xl shadow-xl p-8 mb-6">
+                                    <div className="flex justify-between items-center mb-6">
+                                        <div>
+                                            <h2 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
+                                                <Users />
+                                                {stats.projectName}
+                                            </h2>
+                                            <p className="text-sm text-gray-500 mt-1">统计概览</p>
+                                        </div>
+                                        <button
+                                            onClick={exportToCSV}
+                                            className="bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg transition-colors flex items-center gap-2"
+                                        >
+                                            <Download />
+                                            导出 CSV
+                                        </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+                                        <div className="bg-gradient-to-br from-blue-50 to-blue-100 p-6 rounded-xl">
+                                            <div className="text-sm text-blue-600 font-medium mb-1">总提交数</div>
+                                            <div className="text-3xl font-bold text-blue-900">{stats.totalCommits}</div>
+                                        </div>
+                                        <div className="bg-gradient-to-br from-purple-50 to-purple-100 p-6 rounded-xl">
+                                            <div className="text-sm text-purple-600 font-medium mb-1">活跃成员</div>
+                                            <div className="text-3xl font-bold text-purple-900">{stats.members.length}</div>
+                                        </div>
+                                        <div className="bg-gradient-to-br from-green-50 to-green-100 p-6 rounded-xl">
+                                            <div className="text-sm text-green-600 font-medium mb-1">统计周期</div>
+                                            <div className="text-3xl font-bold text-green-900">{weeks} 周</div>
+                                        </div>
+                                    </div>
+
+                                    {stats.members.length > 0 && (
+                                        <>
+                                            <h3 className="text-xl font-bold text-gray-800 mb-4">每周提交趋势</h3>
+                                            <ResponsiveContainer width="100%" height={400}>
+                                                <BarChart data={stats.weeklyData}>
+                                                    <CartesianGrid strokeDasharray="3 3" />
+                                                    <XAxis dataKey="week" />
+                                                    <YAxis />
+                                                    <Tooltip />
+                                                    <Legend />
+                                                    {stats.members.slice(0, 8).map((member, index) => (
+                                                        <Bar
+                                                            key={member.username}
+                                                            dataKey={member.name}
+                                                            fill={colors[index % colors.length]}
+                                                        />
+                                                    ))}
+                                                </BarChart>
+                                            </ResponsiveContainer>
+                                        </>
+                                    )}
+                                </div>
+
+                                <div className="bg-white rounded-2xl shadow-xl p-8">
+                                    <h3 className="text-xl font-bold text-gray-800 mb-4">成员详细数据</h3>
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full">
+                                            <thead>
+                                                <tr className="border-b-2 border-gray-200">
+                                                    <th className="text-left py-3 px-4 font-semibold text-gray-700">成员</th>
+                                                    <th className="text-left py-3 px-4 font-semibold text-gray-700">用户名</th>
+                                                    {Array.from({ length: weeks }, (_, i) => (
+                                                        <th key={i} className="text-center py-3 px-4 font-semibold text-gray-700">
+                                                            W{i + 1}
+                                                        </th>
+                                                    ))}
+                                                    <th className="text-center py-3 px-4 font-semibold text-gray-700 bg-blue-50">总计</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {stats.members
+                                                    .sort((a, b) => b.total - a.total)
+                                                    .map((member) => (
+                                                        <tr key={member.username} className="border-b border-gray-100 hover:bg-gray-50">
+                                                            <td className="py-3 px-4 font-medium text-gray-800">{member.name}</td>
+                                                            <td className="py-3 px-4 text-gray-600 text-sm">{member.username}</td>
+                                                            {member.weeks.map((count, weekIndex) => (
+                                                                <td key={weekIndex} className="text-center py-3 px-4 text-gray-700">
+                                                                    {count > 0 ? count : '-'}
+                                                                </td>
+                                                            ))}
+                                                            <td className="text-center py-3 px-4 font-bold text-blue-700 bg-blue-50">
+                                                                {member.total}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<GitLabCommitStats />, document.getElementById('root'));
+    </script>
+</body>
+</html>
